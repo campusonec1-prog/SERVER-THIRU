@@ -3,10 +3,35 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 from common.models import TrackingModel
 from student.models import Student
+
+ALLOWED_STAFF_MEMBER_ROLES = (
+    'FACULTY',
+    'HOD',
+    'PRINCIPAL',
+    'VICE PRINCIPAL',
+    'VICE_PRINCIPAL',
+)
+
+
+def is_allowed_staff_role(role_name):
+    """Return True if role_name belongs to Faculty, HOD, Principal, or Vice Principal."""
+    if not role_name:
+        return False
+    normalized = str(role_name).strip().upper().replace('_', ' ')
+    return normalized in {'FACULTY', 'HOD', 'PRINCIPAL', 'VICE PRINCIPAL'}
+
+
+def allowed_library_member_q():
+    """Return a Q filter matching students or staff users with allowed library member roles."""
+    role_q = Q()
+    for role in ALLOWED_STAFF_MEMBER_ROLES:
+        role_q |= Q(user__role__role_name__iexact=role)
+    return Q(student__isnull=False) | (Q(user__isnull=False) & role_q)
 
 
 class LibraryBook(TrackingModel):

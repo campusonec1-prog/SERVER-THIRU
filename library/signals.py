@@ -2,7 +2,7 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 from student.models import Student
 from users.models import User
-from .models import LibraryMember
+from .models import LibraryMember, is_allowed_staff_role
 
 
 @receiver(post_save, sender=Student)
@@ -92,7 +92,10 @@ def auto_create_user_library_code(sender, instance, created, **kwargs):
                     )
                     return
 
-        # Otherwise staff/faculty user
+        # Otherwise staff/faculty user (only Faculty, HOD, Principal, Vice Principal)
+        if not is_allowed_staff_role(role_name):
+            return
+
         member = LibraryMember.objects.filter(user=instance).first()
         if not member:
             code = LibraryMember.generate_code_for_user(instance)

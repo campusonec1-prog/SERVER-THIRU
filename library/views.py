@@ -14,7 +14,10 @@ from student.models import Student
 from common.signals import send_targeted_broadcast
 from .permissions import LibraryPermission, LibraryReservationPermission
 
-from .models import LibraryBook, LibraryMember, LibraryTransaction, LibraryFine, LibraryReservation
+from .models import (
+    LibraryBook, LibraryMember, LibraryTransaction, LibraryFine, LibraryReservation,
+    ALLOWED_STAFF_MEMBER_ROLES, allowed_library_member_q,
+)
 from .serializers import (
     LibraryBookSerializer,
     LibraryBookQuickSerializer,
@@ -532,7 +535,7 @@ class LibraryMemberViewSet(LibraryViewSetMixin, viewsets.ModelViewSet):
     serializer_class = LibraryMemberSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = super().get_queryset().filter(allowed_library_member_q())
         query = self.request.query_params.get('search')
         is_active = self.request.query_params.get('is_active')
         member_type = self.request.query_params.get('member_type')
@@ -602,11 +605,12 @@ class LibraryMemberViewSet(LibraryViewSetMixin, viewsets.ModelViewSet):
                     is_active=stu_active,
                 )
 
-            # 2. Provision missing staff members
+            # 2. Provision missing staff members (only Faculty, HOD, Principal, Vice Principal)
             student_usernames = set(Student.objects.filter(roll_number__isnull=False).values_list('roll_number', flat=True))
-            missing_users = User.objects.exclude(
-                role__role_name__iexact='STUDENT'
-            ).filter(
+            allowed_role_q = Q()
+            for role_name in ALLOWED_STAFF_MEMBER_ROLES:
+                allowed_role_q |= Q(role__role_name__iexact=role_name)
+            missing_users = User.objects.filter(allowed_role_q).filter(
                 library_membership__isnull=True
             )[:150]
 
@@ -803,7 +807,7 @@ class LibraryMemberViewSet(LibraryViewSetMixin, viewsets.ModelViewSet):
         qs = LibraryMember.objects.select_related(
             'student__application', 'student__application__candidate', 'student__department',
             'user', 'user__role'
-        ).filter(is_active=True)
+        ).filter(is_active=True).filter(allowed_library_member_q())
 
         if query:
             qs = qs.filter(
@@ -1307,7 +1311,7 @@ class LibraryDashboardViewSet(LibraryViewSetMixin, viewsets.ViewSet):
             'books': books_qs.count(),
             'total_copies': total_copies,
             'available_copies': available_copies,
-            'members': LibraryMember.objects.filter(is_active=True).count(),
+            'members': LibraryMember.objects.filter(is_active=True).filter(allowed_library_member_q()).count(),
             'active_loans': active_loans_count,
             'overdue_loans': overdue_count,
             'issued_today': issued_today,
