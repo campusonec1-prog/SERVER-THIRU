@@ -121,6 +121,7 @@ class SubjectSerializer(TrackingModelSerializerMixin, serializers.ModelSerialize
         ret['regulation_code'] = instance.regulation.regulation_code if instance.regulation else None
         ret['department_name'] = instance.department.department_name if instance.department else None
         ret['department_code'] = instance.department.department_code if instance.department else None
+        ret['regulation_code'] = instance.regulation.regulation_code if instance.regulation else (instance.subject.regulation.regulation_code if instance.subject and instance.subject.regulation else None)
         ret['semester_number'] = instance.semester.semester_number if instance.semester else None
         ret['semester_name'] = instance.semester.semester_name if instance.semester else ''
         return ret
@@ -132,9 +133,18 @@ class SharedNotesSerializer(TrackingModelSerializerMixin, serializers.ModelSeria
         queryset=Department.objects.all(),
         error_messages={'does_not_exist': 'Department does not exist.'}
     )
+    regulation_id = serializers.PrimaryKeyRelatedField(
+        source='regulation',
+        queryset=Regulation.objects.all(),
+        required=False,
+        allow_null=True,
+        error_messages={'does_not_exist': 'Regulation does not exist.'}
+    )
     batch_id = serializers.PrimaryKeyRelatedField(
         source='batch',
         queryset=Batch.objects.all(),
+        required=False,
+        allow_null=True,
         error_messages={'does_not_exist': 'Batch does not exist.'}
     )
     semester_id = serializers.PrimaryKeyRelatedField(
@@ -145,6 +155,8 @@ class SharedNotesSerializer(TrackingModelSerializerMixin, serializers.ModelSeria
     section_id = serializers.PrimaryKeyRelatedField(
         source='section',
         queryset=Section.objects.all(),
+        required=False,
+        allow_null=True,
         error_messages={'does_not_exist': 'Section does not exist.'}
     )
     subject_id = serializers.PrimaryKeyRelatedField(
@@ -156,7 +168,7 @@ class SharedNotesSerializer(TrackingModelSerializerMixin, serializers.ModelSeria
     class Meta:
         model = SharedNotes
         fields = [
-            'id', 'department_id', 'batch_id', 'semester_id', 'section_id', 'subject_id',
+            'id', 'department_id', 'regulation_id', 'batch_id', 'semester_id', 'section_id', 'subject_id',
             'folder_name', 'title', 'file_name', 'file_url', 'file_size', 'file_type',
             'uploaded_by', 'created_at', 'updated_at'
         ] + TrackingModelSerializerMixin.TRACKING_FIELDS
@@ -170,6 +182,7 @@ class SharedNotesSerializer(TrackingModelSerializerMixin, serializers.ModelSeria
         ret = super().to_representation(instance)
         ret['department_name'] = instance.department.department_name if instance.department else None
         ret['department_code'] = instance.department.department_code if instance.department else None
+        ret['regulation_code'] = instance.regulation.regulation_code if instance.regulation else (instance.subject.regulation.regulation_code if instance.subject and instance.subject.regulation else None)
         
         batch_val = getattr(instance.batch, 'batch', None) or getattr(instance.batch, 'batch_name', None) if instance.batch else None
         ret['batch_name'] = batch_val or (str(instance.batch.id) if instance.batch else None)

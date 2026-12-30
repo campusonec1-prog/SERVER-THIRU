@@ -6,6 +6,7 @@ from django.http import Http404
 from rest_framework.exceptions import NotFound, NotAuthenticated, PermissionDenied
 from django.db import transaction, models
 from django.db.models import Q
+from django.utils import timezone
 from datetime import datetime, timedelta
 
 
@@ -319,13 +320,31 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
                     "message": f"{label} can only be applied for a single day. From Date and To Date must be the same."
                 }, status=status.HTTP_400_BAD_REQUEST)
 
-        # Auto calculate total days
+        # Auto calculate total working days (excluding weekends & full-day calendar holidays unless overridden by day order)
         if leave_type in ['HALF_DAY_FN', 'HALF_DAY_AN']:
             total_days = 0.5
         elif leave_type == 'PERMISSION':
             total_days = 0.2
         else:
-            total_days = float((d_to - d_from).days + 1)
+            working_days = 0
+            curr_day = d_from
+            while curr_day <= d_to:
+                cal_evt = AcademicCalendarEvent.objects.filter(date=curr_day).first()
+                if cal_evt and cal_evt.event_type in ['HOLIDAY', 'SUSPENSION'] and cal_evt.session_scope == 'FULL_DAY':
+                    curr_day += timedelta(days=1)
+                    continue
+                if cal_evt and cal_evt.event_type in ['DAY_ORDER', 'DAY_ORDER_SWAP'] and cal_evt.target_day:
+                    working_days += 1
+                elif curr_day.weekday() not in (5, 6):  # 5 = Saturday, 6 = Sunday
+                    working_days += 1
+                curr_day += timedelta(days=1)
+
+            if working_days == 0:
+                return Response({
+                    "code": 400,
+                    "message": "Selected date range contains no working days (all dates are weekends or holidays)."
+                }, status=status.HTTP_400_BAD_REQUEST)
+            total_days = float(working_days)
 
         # Active Academic Year
         acad_year = AcademicYear.objects.filter(is_display=True).first() or AcademicYear.objects.filter(is_active=True).first()
@@ -363,62 +382,44 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
                 }, status=status.HTTP_400_BAD_REQUEST)
 
         # 3. Leave Policy Quota Check (CL, OD, Permission)
-        policy = LeavePolicy.objects.filter(academic_year=acad_year, is_active=True).first() if acad_year else None
-        if not policy:
-            policy = LeavePolicy.objects.filter(is_active=True).first()
-
-        total_cl_allowed = float(policy.total_cl) if policy else 0.0
-        total_od_allowed = float(policy.total_od) if policy else 0.0
-        total_perm_allowed = int(policy.total_permissions) if policy else 0
-
-        existing_leaves_qs = FacultyLeave.objects.filter(
-            applicant=user,
-            status__in=['PENDING_SUBSTITUTION', 'PENDING_APPROVAL', 'PENDING_PRINCIPAL_APPROVAL', 'APPROVED']
-        )
-        if acad_year:
-            existing_leaves_qs = existing_leaves_qs.filter(academic_year=acad_year)
+        balances = self._get_policy_and_balances(user, acad_year, ref_date=d_from)
 
         if leave_type in ['FULL_DAY', 'HALF_DAY_FN', 'HALF_DAY_AN']:
-            used_cl = sum(float(l.total_days) for l in existing_leaves_qs if l.leave_type in ['FULL_DAY', 'HALF_DAY_FN', 'HALF_DAY_AN'])
-            if used_cl + total_days > total_cl_allowed:
-                rem = max(0.0, total_cl_allowed - used_cl)
+            cl_info = balances['cl']
+            if not cl_info['unlimited'] and (cl_info['used'] + total_days > cl_info['total']):
+                rem = cl_info['remaining']
+                period_adj = 'monthly' if cl_info['period'] == 'MONTHLY' else 'yearly'
                 msg = (
-                    f"Casual Leave (CL) quota exceeded. You have {rem:.1f} day(s) remaining out of {total_cl_allowed} days."
-                    if total_cl_allowed > 0
+                    f"You requested {total_days:g} day(s) of Casual Leave (CL), but only {rem:g} day(s) remain out of your {cl_info['total']:g}-day {period_adj} limit."
+                    if cl_info['total'] > 0
                     else "Casual Leave (CL) quota is 0 or no active leave policy is configured for this academic year."
                 )
-                return Response({
-                    "code": 400,
-                    "message": msg
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"code": 400, "message": msg}, status=status.HTTP_400_BAD_REQUEST)
 
         elif leave_type == 'OD':
-            used_od = sum(float(l.total_days) for l in existing_leaves_qs if l.leave_type == 'OD')
-            if used_od + total_days > total_od_allowed:
-                rem = max(0.0, total_od_allowed - used_od)
+            od_info = balances['od']
+            if not od_info['unlimited'] and (od_info['used'] + total_days > od_info['total']):
+                rem = od_info['remaining']
+                period_adj = 'monthly' if od_info['period'] == 'MONTHLY' else 'yearly'
                 msg = (
-                    f"On Duty (OD) quota exceeded. You have {rem:.1f} day(s) remaining out of {total_od_allowed} days."
-                    if total_od_allowed > 0
+                    f"You requested {total_days:g} day(s) of On Duty (OD), but only {rem:g} day(s) remain out of your {od_info['total']:g}-day {period_adj} limit."
+                    if od_info['total'] > 0
                     else "On Duty (OD) quota is 0 or no active leave policy is configured for this academic year."
                 )
-                return Response({
-                    "code": 400,
-                    "message": msg
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"code": 400, "message": msg}, status=status.HTTP_400_BAD_REQUEST)
 
         elif leave_type == 'PERMISSION':
-            used_perm = existing_leaves_qs.filter(leave_type='PERMISSION').count()
-            if used_perm + 1 > total_perm_allowed:
-                rem = max(0, total_perm_allowed - used_perm)
+            perm_info = balances['permissions']
+            if not perm_info['unlimited'] and (perm_info['used'] + 1 > perm_info['total']):
+                rem = perm_info['remaining']
+                period_label = 'this month' if perm_info['period'] == 'MONTHLY' else 'this academic year'
+                period_adj = 'monthly' if perm_info['period'] == 'MONTHLY' else 'yearly'
                 msg = (
-                    f"Hourly permissions quota exceeded. You have {rem} permission(s) remaining out of {total_perm_allowed}."
-                    if total_perm_allowed > 0
+                    f"Hourly permissions limit reached for {period_label}. You have {rem} permission(s) remaining out of your {perm_info['total']} {period_adj} limit."
+                    if perm_info['total'] > 0
                     else "Hourly permissions quota is 0 or no active leave policy is configured for this academic year."
                 )
-                return Response({
-                    "code": 400,
-                    "message": msg
-                }, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"code": 400, "message": msg}, status=status.HTTP_400_BAD_REQUEST)
 
         # 4. Check affected class timetable slots & enforce complete substitution
         affected_count = 0
@@ -532,7 +533,7 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
             p_time = f"{period_inst.start_time.strftime('%I:%M %p')}"
             notif_msg = (
                 f"{applicant_name} has requested you to substitute for Period {period_inst.period_no} ({p_time}) "
-                f"on {sub_date.strftime('%d-%m-%Y')} for {sub_dept.department_code} (Sec {sub_sec.sections})."
+                f"on {sub_date.strftime('%d-%m-%Y')} for {sub_dept.short_name or sub_dept.department_code} (Sec {sub_sec.sections})."
             )
 
             Notification.objects.create(
@@ -573,18 +574,12 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
             "data": serializer.data
         }, status=status.HTTP_201_CREATED)
 
-    @action(detail=False, methods=['get'], url_path='my-balance')
-    def get_my_leave_balance(self, request):
-        user = request.user
-        acad_year = AcademicYear.objects.filter(is_display=True).first() or AcademicYear.objects.filter(is_active=True).first()
-
+    def _get_policy_and_balances(self, user, acad_year, ref_date=None):
+        """Compute CL, OD, and Permission quotas and usage for the active policy."""
+        ref_date = ref_date or timezone.localdate()
         policy = LeavePolicy.objects.filter(academic_year=acad_year, is_active=True).first() if acad_year else None
         if not policy:
             policy = LeavePolicy.objects.filter(is_active=True).first()
-
-        total_cl = float(policy.total_cl) if policy else 0.0
-        total_od = float(policy.total_od) if policy else 0.0
-        total_perm = int(policy.total_permissions) if policy else 0
 
         leaves_qs = FacultyLeave.objects.filter(
             applicant=user,
@@ -593,30 +588,77 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
         if acad_year:
             leaves_qs = leaves_qs.filter(academic_year=acad_year)
 
-        used_cl = sum(float(l.total_days) for l in leaves_qs if l.leave_type in ['FULL_DAY', 'HALF_DAY_FN', 'HALF_DAY_AN'])
-        used_od = sum(float(l.total_days) for l in leaves_qs if l.leave_type == 'OD')
-        used_perm = leaves_qs.filter(leave_type='PERMISSION').count()
+        def _calc_quota(leave_types, limit_val, period, is_count=False, carry_forward=False):
+            if not policy:
+                return {"total": 0, "used": 0, "remaining": 0, "period": "YEARLY", "unlimited": False}
+
+            if period == 'UNLIMITED':
+                qs = leaves_qs.filter(leave_type__in=leave_types)
+                used = qs.count() if is_count else sum(float(l.total_days) for l in qs)
+                return {"total": None, "used": used, "remaining": None, "period": "UNLIMITED", "unlimited": True}
+
+            if period == 'MONTHLY':
+                if carry_forward and acad_year and getattr(acad_year, 'start_date', None):
+                    start_d = acad_year.start_date
+                    months_elapsed = max(1, (ref_date.year - start_d.year) * 12 + (ref_date.month - start_d.month) + 1)
+                    total_allowed = float(limit_val) * months_elapsed
+                    qs = leaves_qs.filter(leave_type__in=leave_types).filter(
+                        Q(from_date__year__lt=ref_date.year) |
+                        Q(from_date__year=ref_date.year, from_date__month__lte=ref_date.month)
+                    )
+                else:
+                    total_allowed = int(limit_val) if is_count else float(limit_val)
+                    qs = leaves_qs.filter(
+                        leave_type__in=leave_types,
+                        from_date__year=ref_date.year,
+                        from_date__month=ref_date.month
+                    )
+            else:
+                total_allowed = int(limit_val) if is_count else float(limit_val)
+                qs = leaves_qs.filter(leave_type__in=leave_types)
+
+            used = qs.count() if is_count else sum(float(l.total_days) for l in qs)
+            remaining = max(0 if is_count else 0.0, total_allowed - used)
+            return {
+                "total": total_allowed,
+                "used": used,
+                "remaining": remaining,
+                "period": period,
+                "unlimited": False,
+            }
+
+        return {
+            "cl": _calc_quota(
+                ['FULL_DAY', 'HALF_DAY_FN', 'HALF_DAY_AN'],
+                policy.total_cl if policy else 0,
+                policy.cl_period if policy else 'YEARLY',
+                is_count=False,
+                carry_forward=bool(policy and policy.cl_carry_forward),
+            ),
+            "od": _calc_quota(
+                ['OD'],
+                policy.total_od if policy else 0,
+                policy.od_period if policy else 'YEARLY',
+                is_count=False,
+            ),
+            "permissions": _calc_quota(
+                ['PERMISSION'],
+                policy.total_permissions if policy else 0,
+                policy.permission_period if policy else 'YEARLY',
+                is_count=True,
+            ),
+        }
+
+    @action(detail=False, methods=['get'], url_path='my-balance')
+    def get_my_leave_balance(self, request):
+        user = request.user
+        acad_year = AcademicYear.objects.filter(is_display=True).first() or AcademicYear.objects.filter(is_active=True).first()
+        balances = self._get_policy_and_balances(user, acad_year)
 
         return Response({
             "code": 200,
             "message": "Leave balance fetched successfully.",
-            "data": {
-                "cl": {
-                    "total": total_cl,
-                    "used": used_cl,
-                    "remaining": max(0.0, total_cl - used_cl)
-                },
-                "od": {
-                    "total": total_od,
-                    "used": used_od,
-                    "remaining": max(0.0, total_od - used_od)
-                },
-                "permissions": {
-                    "total": total_perm,
-                    "used": used_perm,
-                    "remaining": max(0, total_perm - used_perm)
-                }
-            }
+            "data": balances
         }, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], url_path='approve')
@@ -832,7 +874,7 @@ class ClassSubstitutionViewSet(AdminWriteMixin, viewsets.ModelViewSet):
                     p_num = s.period.period_no if s.period else 'N/A'
                     sub_fac_name = s.substitute_faculty.name or s.substitute_faculty.username
                     sec_name = s.section.sections if s.section else 'N/A'
-                    dept_code = s.department.department_code if s.department else ''
+                    dept_code = (s.department.short_name or s.department.department_code) if s.department else ''
                     sub_lines.append(f"Period {p_num}: Transferred to {sub_fac_name} ({dept_code} Sec {sec_name})")
 
                 sub_summary = "\n".join(sub_lines)
@@ -914,7 +956,7 @@ class ClassSubstitutionViewSet(AdminWriteMixin, viewsets.ModelViewSet):
         p_time = f"{sub_obj.period.start_time.strftime('%I:%M %p')}"
         notif_msg = (
             f"{applicant_name} has requested you to substitute for Period {sub_obj.period.period_no} ({p_time}) "
-            f"on {sub_obj.date.strftime('%d-%m-%Y')} for {sub_obj.department.department_code} (Sec {sub_obj.section.sections})."
+            f"on {sub_obj.date.strftime('%d-%m-%Y')} for {sub_obj.department.short_name or sub_obj.department.department_code} (Sec {sub_obj.section.sections})."
         )
 
         Notification.objects.create(
@@ -1093,6 +1135,7 @@ class LeaveHelperViewSet(viewsets.ViewSet):
                     'period_time': p_time,
                     'department_id': tt.department.id,
                     'department_code': tt.department.department_code,
+                    'department_short_name': tt.department.short_name or tt.department.department_code,
                     'batch_id': tt.batch.id,
                     'batch_name': tt.batch.batch,
                     'semester_id': tt.semester.id,
@@ -1221,6 +1264,7 @@ class LeaveHelperViewSet(viewsets.ViewSet):
                 'period_time': p_time,
                 'department_id': s.department.id,
                 'department_code': s.department.department_code,
+                'department_short_name': s.department.short_name or s.department.department_code,
                 'batch_id': s.batch.id,
                 'batch_name': s.batch.batch,
                 'semester_id': s.semester.id,

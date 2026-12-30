@@ -3978,6 +3978,12 @@ class StudentViewSet(viewsets.ModelViewSet):
 
         from institution.models import Department, Batch, Section, Program, CollegeHeader, Semester, FeesStructure
         from student.models import StudentFees, StudentSemesterFee
+        from rest_framework.exceptions import PermissionDenied
+
+        user_role_name = getattr(getattr(request.user, 'role', None), 'role_name', '').upper().replace(' ', '_')
+        if not getattr(request.user, 'is_superuser', False):
+            if user_role_name == 'FACULTY':
+                raise PermissionDenied("Faculty users do not have access to Fees Reports.")
 
         try:
             sem_num = int(sem_param)
@@ -3992,6 +3998,19 @@ class StudentViewSet(viewsets.ModelViewSet):
                 department = Department.objects.filter(department_code=dept_id).first()
             if not department:
                 department = Department.objects.filter(department_name__iexact=dept_id).first()
+
+        if not getattr(request.user, 'is_superuser', False) and user_role_name == 'HOD':
+            hod_depts = list(request.user.hod_departments.all()) if hasattr(request.user, 'hod_departments') else []
+            user_dept = getattr(request.user, 'department', None)
+            if user_dept and user_dept not in hod_depts:
+                hod_depts.append(user_dept)
+            if not hod_depts:
+                raise PermissionDenied("No department is assigned to your HOD account.")
+            if department:
+                if department.id not in [d.id for d in hod_depts]:
+                    raise PermissionDenied("You can only generate Fees Reports for your assigned department(s).")
+            else:
+                department = hod_depts[0]
 
         batch = None
         if batch_id:
@@ -4473,10 +4492,32 @@ class StudentViewSet(viewsets.ModelViewSet):
             college_header_obj = CollegeHeader.objects.first()
 
         # 7. Query Students - Only active students who have a quota assigned fetch fees
+        from rest_framework.exceptions import PermissionDenied
+        user_role_name = getattr(getattr(request.user, 'role', None), 'role_name', '').upper().replace(' ', '_')
+        hod_depts = None
+        if not getattr(request.user, 'is_superuser', False):
+            if user_role_name == 'FACULTY':
+                raise PermissionDenied("Faculty users do not have access to Fees Reports.")
+            if user_role_name == 'HOD':
+                hod_depts = list(request.user.hod_departments.all()) if hasattr(request.user, 'hod_departments') else []
+                user_dept = getattr(request.user, 'department', None)
+                if user_dept and user_dept not in hod_depts:
+                    hod_depts.append(user_dept)
+                if not hod_depts:
+                    raise PermissionDenied("No department is assigned to your HOD account.")
+                if department:
+                    if department.id not in [d.id for d in hod_depts]:
+                        raise PermissionDenied("You can only generate Fees Reports for your assigned department(s).")
+                elif len(hod_depts) == 1:
+                    department = hod_depts[0]
+
         students_qs = Student.objects.select_related(
             'department', 'department__program', 'batch', 'section', 'quota',
             'application', 'application__candidate'
         ).filter(quota__isnull=False, status__is_active=True)
+
+        if hod_depts and not department:
+            students_qs = students_qs.filter(department__in=hod_depts)
 
         quota_param = req_data.get('quota') or req_params.get('quota') or req_data.get('quota_id') or req_params.get('quota_id')
         if quota_param and str(quota_param).strip().lower() not in ['', 'all', 'all_quotas', 'undefined', 'null']:

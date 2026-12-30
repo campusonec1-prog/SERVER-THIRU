@@ -29,7 +29,10 @@ class LeavePolicySerializer(TrackingModelSerializerMixin, serializers.ModelSeria
         model = LeavePolicy
         fields = [
             'id', 'academic_year_id', 'academic_year_title',
-            'total_cl', 'total_od', 'total_permissions', 'is_active',
+            'total_cl', 'cl_period', 'cl_carry_forward',
+            'total_od', 'od_period',
+            'total_permissions', 'permission_period',
+            'is_active',
             'created_at', 'updated_at', 'created_by', 'updated_by',
             'created_by_name', 'created_by_username', 'created_by_role',
             'updated_by_name', 'updated_by_username', 'updated_by_role',
@@ -54,6 +57,7 @@ class ClassSubstitutionSerializer(TrackingModelSerializerMixin, serializers.Mode
     substitute_faculty_name = serializers.SerializerMethodField()
     
     department_code = serializers.CharField(source='department.department_code', read_only=True)
+    department_short_name = serializers.SerializerMethodField()
     batch_name = serializers.CharField(source='batch.batch', read_only=True)
     section_name = serializers.CharField(source='section.sections', read_only=True)
     subject_code = serializers.CharField(source='subject.subject_code', read_only=True)
@@ -68,13 +72,18 @@ class ClassSubstitutionSerializer(TrackingModelSerializerMixin, serializers.Mode
             'id', 'leave_application', 'leave_status', 'date', 'period', 'period_no', 'period_time',
             'day', 'day_code', 'original_faculty', 'original_faculty_name',
             'substitute_faculty', 'substitute_faculty_name', 'class_timetable',
-            'department', 'department_code', 'batch', 'batch_name',
+            'department', 'department_code', 'department_short_name', 'batch', 'batch_name',
             'semester', 'semester_number', 'semester_name', 'section', 'section_name', 'subject', 'subject_code', 'subject_name',
             'status', 'rejection_reason', 'created_at', 'updated_at',
             *TrackingModelSerializerMixin.TRACKING_FIELDS,
         ]
         read_only_fields = ['created_at', 'updated_at']
 
+
+    def get_department_short_name(self, obj):
+        if obj.department:
+            return obj.department.short_name or obj.department.department_code
+        return ''
 
     def get_period_time(self, obj):
         if obj.period:
@@ -101,6 +110,8 @@ class FacultyLeaveSerializer(TrackingModelSerializerMixin, serializers.ModelSeri
     applicant_name = serializers.SerializerMethodField()
     department_name = serializers.CharField(source='department.department_name', read_only=True)
     academic_year_title = serializers.CharField(source='academic_year.academic_year', read_only=True)
+    approved_by_name = serializers.SerializerMethodField()
+    hod_name = serializers.SerializerMethodField()
     substitutions = ClassSubstitutionSerializer(many=True, read_only=True)
 
     class Meta:
@@ -108,8 +119,8 @@ class FacultyLeaveSerializer(TrackingModelSerializerMixin, serializers.ModelSeri
         fields = [
             'id', 'applicant_id', 'applicant_name', 'department', 'department_name',
             'academic_year', 'academic_year_title', 'leave_type', 'from_date', 'to_date',
-            'total_days', 'reason', 'status', 'approved_by', 'rejection_reason',
-            'substitutions', 'created_at', 'updated_at',
+            'total_days', 'reason', 'status', 'approved_by', 'approved_by_name', 'hod_name',
+            'rejection_reason', 'substitutions', 'created_at', 'updated_at',
             *TrackingModelSerializerMixin.TRACKING_FIELDS,
         ]
         read_only_fields = ['created_at', 'updated_at']
@@ -117,6 +128,17 @@ class FacultyLeaveSerializer(TrackingModelSerializerMixin, serializers.ModelSeri
     def get_applicant_name(self, obj):
         if obj.applicant:
             return obj.applicant.name or obj.applicant.username
+        return ""
+
+    def get_approved_by_name(self, obj):
+        if obj.approved_by:
+            return obj.approved_by.name or obj.approved_by.username
+        return ""
+
+    def get_hod_name(self, obj):
+        hod = getattr(obj.department, 'hod', None) if obj.department else None
+        if hod:
+            return hod.name or hod.username
         return ""
 
 

@@ -485,10 +485,79 @@ class SubjectViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_201_CREATED)
 
 
+def _resolve_student_academic_context(user):
+    """
+    Auto-detect a student's current semester (1..8) and regulation using Option A:
+    1. Active ClassTimetable for the student's (department, batch, section).
+    2. Fallback calculation from Batch start year + current date (Jun-Nov=Odd, Dec-May=Even).
+    """
+    from django.db.models import Q
+    from django.utils import timezone
+    from student.models import Student
+    from timetable.models import ClassTimetable
+    from institution.models import Regulation
+
+    uname = str(getattr(user, 'username', '') or '').strip()
+    umail = str(getattr(user, 'mail', '') or '').strip()
+    stu = None
+    if uname:
+        stu = Student.objects.filter(
+            Q(roll_number__iexact=uname) | Q(register_number__iexact=uname)
+        ).select_related('department', 'batch', 'section').first()
+    if not stu and umail:
+        stu = Student.objects.filter(email__iexact=umail).select_related('department', 'batch', 'section').first()
+    if not stu:
+        return None, None, None
+
+    current_sem = None
+    stu_reg = None
+
+    # 1. Check active ClassTimetable for this student's class
+    if stu.department_id and stu.batch_id:
+        tt_q = ClassTimetable.objects.filter(
+            department_id=stu.department_id,
+            batch_id=stu.batch_id,
+        )
+        if stu.section_id:
+            tt_q = tt_q.filter(section_id=stu.section_id)
+        tt = tt_q.select_related('semester', 'academic_year', 'subject__regulation').order_by(
+            '-academic_year__is_active', '-semester__semester_number'
+        ).first()
+        if tt:
+            if tt.semester:
+                current_sem = tt.semester.semester_number
+            if tt.subject and tt.subject.regulation:
+                stu_reg = tt.subject.regulation
+
+    # 2. Fallback: calculate current semester from Batch start year & current date
+    batch_start_year = None
+    if stu.batch and stu.batch.batch:
+        m = re.search(r'(\d{4})', str(stu.batch.batch))
+        if m:
+            batch_start_year = int(m.group(1))
+
+    if current_sem is None and batch_start_year:
+        today = timezone.localdate()
+        acad_yr_idx = (today.year - batch_start_year) if today.month >= 6 else ((today.year - 1) - batch_start_year)
+        is_odd = (6 <= today.month <= 11)
+        calc_sem = acad_yr_idx * 2 + (1 if is_odd else 2)
+        current_sem = max(1, min(8, calc_sem))
+
+    # 3. Resolve Regulation if not already found from ClassTimetable
+    if stu_reg is None and batch_start_year:
+        stu_reg = Regulation.objects.filter(
+            is_active=True, effective_from_year__lte=batch_start_year
+        ).order_by('-effective_from_year').first()
+    if stu_reg is None:
+        stu_reg = Regulation.objects.filter(is_active=True).order_by('-effective_from_year').first()
+
+    return stu, current_sem, stu_reg
+
+
 class SharedNotesViewSet(viewsets.ModelViewSet):
     queryset = SharedNotes.objects.select_related(
-        'department', 'batch', 'semester', 'section', 'subject', 'uploaded_by',
-        'created_by', 'created_by__role', 'updated_by', 'updated_by__role'
+        'department', 'regulation', 'batch', 'semester', 'section', 'subject', 'subject__regulation',
+        'uploaded_by', 'created_by', 'created_by__role', 'updated_by', 'updated_by__role'
     ).all().order_by('-created_at')
     serializer_class = SharedNotesSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -497,7 +566,7 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
         queryset = self.get_queryset()
         user = request.user
 
-        # Scope visibility: Faculty sees ONLY their own uploaded notes; Admin/HOD/Principal sees all
+        # Scope visibility: Faculty sees ONLY their own uploaded notes; Admin/HOD/Principal/Student sees scoped notes
         role_obj = getattr(user, 'role', None)
         role_name = getattr(role_obj, 'role_name', None) or getattr(role_obj, 'name', None) or str(role_obj or '')
         role_str = str(role_name).upper().replace(' ', '_')
@@ -510,8 +579,29 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
 
         if not is_admin_or_hod_or_student:
             queryset = queryset.filter(uploaded_by=user)
-        
+
+        student_current_sem = None
+        if role_str == 'STUDENT':
+            stu, current_sem, stu_reg = _resolve_student_academic_context(user)
+            if stu:
+                if stu.department_id:
+                    queryset = queryset.filter(department_id=stu.department_id)
+                if current_sem:
+                    student_current_sem = current_sem
+                    queryset = queryset.filter(semester__semester_number__lte=current_sem)
+                if stu_reg:
+                    queryset = queryset.filter(
+                        Q(regulation=stu_reg) |
+                        Q(regulation__isnull=True, subject__regulation=stu_reg) |
+                        Q(regulation__isnull=True, subject__regulation__isnull=True)
+                    )
+                if stu.batch_id:
+                    queryset = queryset.filter(Q(batch_id=stu.batch_id) | Q(batch__isnull=True))
+                if stu.section_id:
+                    queryset = queryset.filter(Q(section_id=stu.section_id) | Q(section__isnull=True))
+
         department_id = request.query_params.get('department_id')
+        regulation_id = request.query_params.get('regulation_id')
         batch_id = request.query_params.get('batch_id')
         semester_param = request.query_params.get('semester_id') or request.query_params.get('semester') or request.query_params.get('semester_number')
         section_id = request.query_params.get('section_id')
@@ -521,16 +611,18 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
 
         if department_id:
             queryset = queryset.filter(department_id=department_id)
-        if batch_id:
-            queryset = queryset.filter(batch_id=batch_id)
+        if regulation_id:
+            queryset = queryset.filter(Q(regulation_id=regulation_id) | Q(regulation__isnull=True, subject__regulation_id=regulation_id))
+        if batch_id and role_str != 'STUDENT':
+            queryset = queryset.filter(Q(batch_id=batch_id) | Q(batch__isnull=True))
         if semester_param:
             if str(semester_param).isdigit():
                 queryset = queryset.filter(Q(semester_id=semester_param) | Q(semester__semester_number=int(semester_param)))
             else:
                 queryset = queryset.filter(semester_id=semester_param)
 
-        if section_id:
-            queryset = queryset.filter(section_id=section_id)
+        if section_id and role_str != 'STUDENT':
+            queryset = queryset.filter(Q(section_id=section_id) | Q(section__isnull=True))
         if subject_id:
             queryset = queryset.filter(subject_id=subject_id)
         if folder_name:
@@ -556,11 +648,14 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
 
         serializer = self.get_serializer(queryset, many=True)
-        return Response({
+        resp_payload = {
             "code": 200,
             "message": "Shared notes retrieved successfully",
             "data": serializer.data
-        }, status=status.HTTP_200_OK)
+        }
+        if student_current_sem is not None:
+            resp_payload["current_semester"] = student_current_sem
+        return Response(resp_payload, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='upload')
     def upload(self, request):
@@ -589,6 +684,7 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_403_FORBIDDEN)
 
         department_id = request.data.get('department_id')
+        regulation_id = request.data.get('regulation_id')
         batch_id = request.data.get('batch_id')
         semester_id = request.data.get('semester_id')
         section_id = request.data.get('section_id')
@@ -596,10 +692,10 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
         folder_name = (request.data.get('folder_name') or 'Unit 1').strip()
         title = (request.data.get('title') or '').strip()
 
-        if not (department_id and batch_id and semester_id and section_id and subject_id):
+        if not (department_id and regulation_id and semester_id and subject_id):
             return Response({
                 "code": 400,
-                "message": "Department, Batch, Semester, Section, and Subject are all required fields."
+                "message": "Department, Regulation, Semester, and Subject are required fields."
             }, status=status.HTTP_400_BAD_REQUEST)
 
         files = request.FILES.getlist('files')
@@ -648,14 +744,15 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
         # Upload files to Cloudflare R2
         from common.r2 import upload_file_to_r2
         from subject.models import Subject, SharedNotes
-        from institution.models import Department, Batch, Semester, Section
+        from institution.models import Department, Batch, Semester, Section, Regulation
 
         try:
             dept_obj = Department.objects.get(id=department_id)
-            batch_obj = Batch.objects.get(id=batch_id)
+            reg_obj = Regulation.objects.get(id=regulation_id)
             sem_obj = Semester.objects.get(id=semester_id)
-            sec_obj = Section.objects.get(id=section_id)
             sub_obj = Subject.objects.get(id=subject_id)
+            batch_obj = Batch.objects.get(id=batch_id) if batch_id else None
+            sec_obj = Section.objects.get(id=section_id) if section_id else None
         except Exception as e:
             return Response({"code": 400, "message": f"Invalid reference IDs: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -667,6 +764,7 @@ class SharedNotesViewSet(viewsets.ModelViewSet):
 
             note = SharedNotes.objects.create(
                 department=dept_obj,
+                regulation=reg_obj,
                 batch=batch_obj,
                 semester=sem_obj,
                 section=sec_obj,

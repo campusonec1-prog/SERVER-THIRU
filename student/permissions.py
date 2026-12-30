@@ -40,6 +40,12 @@ class StudentPermission(BaseRolePermission):
         if request.method in permissions.SAFE_METHODS:
             return bool(request.user and request.user.is_authenticated)
 
+        if getattr(view, 'action', None) == 'name_list_report_pdf':
+            if not request.user or not request.user.is_authenticated:
+                return False
+            user_role_name = getattr(getattr(request.user, 'role', None), 'role_name', '').upper().replace(' ', '_')
+            return user_role_name != 'STUDENT'
+
         if not request.user or not request.user.is_authenticated:
             return False
 

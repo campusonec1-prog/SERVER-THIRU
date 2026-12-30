@@ -3,15 +3,25 @@ from common.models import TrackingModel
 
 
 class LeavePolicy(TrackingModel):
+    PERIOD_CHOICES = [
+        ('MONTHLY', 'Monthly'),
+        ('YEARLY', 'Yearly'),
+        ('UNLIMITED', 'Unlimited'),
+    ]
+
     academic_year = models.OneToOneField(
         'institution.AcademicYear',
         on_delete=models.CASCADE,
         db_column='academic_year_id',
         related_name='leave_policy'
     )
-    total_cl = models.PositiveIntegerField(default=0)
+    total_cl = models.DecimalField(max_digits=5, decimal_places=1, default=1.0)
+    cl_period = models.CharField(max_length=15, choices=PERIOD_CHOICES, default='MONTHLY')
+    cl_carry_forward = models.BooleanField(default=False)
     total_od = models.PositiveIntegerField(default=0)
-    total_permissions = models.PositiveIntegerField(default=0)
+    od_period = models.CharField(max_length=15, choices=PERIOD_CHOICES, default='UNLIMITED')
+    total_permissions = models.PositiveIntegerField(default=2)
+    permission_period = models.CharField(max_length=15, choices=PERIOD_CHOICES, default='MONTHLY')
     is_active = models.BooleanField(default=True)
 
     class Meta:

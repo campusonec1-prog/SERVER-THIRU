@@ -54,9 +54,19 @@ class SharedNotes(TrackingModel):
         db_column='department_id',
         related_name='shared_notes'
     )
+    regulation = models.ForeignKey(
+        'institution.Regulation',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column='regulation_id',
+        related_name='shared_notes'
+    )
     batch = models.ForeignKey(
         'institution.Batch',
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         db_column='batch_id',
         related_name='shared_notes'
     )
@@ -69,6 +79,8 @@ class SharedNotes(TrackingModel):
     section = models.ForeignKey(
         'institution.Section',
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         db_column='section_id',
         related_name='shared_notes'
     )
@@ -96,6 +108,7 @@ class SharedNotes(TrackingModel):
         db_table = 'shared_notes'
         ordering = ['-created_at']
         indexes = [
+            models.Index(fields=['department', 'regulation', 'semester']),
             models.Index(fields=['department', 'batch', 'semester', 'section']),
             models.Index(fields=['subject']),
         ]
