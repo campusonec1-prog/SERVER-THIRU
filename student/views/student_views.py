@@ -578,7 +578,9 @@ class StudentViewSet(viewsets.ModelViewSet):
             # Fallback if no specific SemesterFeeStructure was assigned:
             if len(sem_fees) == 0 and fees_payment.total_fees > Decimal('0.00'):
                 from institution.models import Semester
-                all_sems = list(Semester.objects.all().order_by('semester_number')[:8])
+                prog_dur = getattr(getattr(getattr(student, 'department', None), 'program', None), 'duration', None)
+                max_sems = max(1, int(prog_dur) * 2) if prog_dur else 8
+                all_sems = list(Semester.objects.all().order_by('semester_number')[:max_sems])
                 if all_sems:
                     sem_count = len(all_sems)
                     base_amt = round(fees_payment.total_fees / Decimal(str(sem_count)), 2)
@@ -2208,6 +2210,10 @@ class StudentViewSet(viewsets.ModelViewSet):
         dob_formatted = format_ddmmyyyy(dob)
         district = str(parent.get('district', '') or personal.get('district', '') or fd.get('district', '') or '')
 
+        prog_obj = student.department.program if (student.department and student.department.program) else None
+        program_duration = int(prog_obj.duration) if (prog_obj and getattr(prog_obj, 'duration', None)) else 4
+        total_semesters = max(1, program_duration * 2)
+
         profile_data = {
             'id': student.id,
             'roll_number': student.roll_number or '',
@@ -2221,7 +2227,9 @@ class StudentViewSet(viewsets.ModelViewSet):
             'student_photo': photo_url,
             'department_id': student.department_id,
             'department_name': student.department.department_name if student.department else '',
-            'program_name': student.department.program.program_name if (student.department and student.department.program) else '',
+            'program_name': prog_obj.program_name if prog_obj else '',
+            'program_duration': program_duration,
+            'total_semesters': total_semesters,
             'batch_id': student.batch_id,
             'batch_name': student.batch.batch if student.batch else '',
             'section_id': student.section_id,
@@ -2442,12 +2450,12 @@ class StudentViewSet(viewsets.ModelViewSet):
                     'latest_attempt_count': len(attempts),
                     'latest_grade': latest_att['marks_obtained'],
                     'credits': latest_att['credits'],
-                    'next_appearance_sem': min(8, latest_att.get('appearance_sem_num', origin_sem) + 1),
+                    'next_appearance_sem': min(total_semesters, latest_att.get('appearance_sem_num', origin_sem) + 1),
                 })
 
-        # ── Calculate Anna University GPA & CGPA for Semesters 1 to 8 ──────────
+        # ── Calculate Anna University GPA & CGPA for Program Semesters ──────────
         semester_performance_map = {}
-        for s_idx in range(1, 9):
+        for s_idx in range(1, total_semesters + 1):
             s_marks = univ_marks_by_sem.get(s_idx, [])
             
             # Deduplicate by unique subject for that semester (latest attempt)
@@ -2516,7 +2524,7 @@ class StudentViewSet(viewsets.ModelViewSet):
 
         # Overall Latest Cumulative CGPA & Standing Arrears Count
         overall_unique_subjects = {}
-        for s_idx in range(1, 9):
+        for s_idx in range(1, total_semesters + 1):
             for rec in univ_marks_by_sem.get(s_idx, []):
                 skey = f"{rec['subject_id']}_{rec['subject_category']}"
                 overall_unique_subjects[skey] = rec
