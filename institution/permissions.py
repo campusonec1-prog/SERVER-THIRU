@@ -41,7 +41,7 @@ class SectionPermission(BaseRolePermission):
 
 
 class CollegeHeaderPermission(BaseRolePermission):
-    read_roles = ['authenticated']
+    read_roles = ['anyone']
     write_roles = ['admin', 'administrator', 'hod', 'principal', 'office', 'manager']
 
 

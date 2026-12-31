@@ -20,12 +20,12 @@ ADMIN_MANAGEMENT_ROLES = [
 
 
 class FormModulePermission(BaseRolePermission):
-    read_roles = ADMIN_MANAGEMENT_ROLES
+    read_roles = ['anyone']
     write_roles = ADMIN_MANAGEMENT_ROLES
 
 
 class FormFieldPermission(BaseRolePermission):
-    read_roles = ADMIN_MANAGEMENT_ROLES
+    read_roles = ['anyone']
     write_roles = ADMIN_MANAGEMENT_ROLES
 
 
@@ -119,5 +119,5 @@ class ApplicationUserPermission(BaseRolePermission):
 
 
 class ApplicationFeePermission(BaseRolePermission):
-    read_roles = ADMIN_MANAGEMENT_ROLES
+    read_roles = ['anyone']
     write_roles = ADMIN_MANAGEMENT_ROLES
