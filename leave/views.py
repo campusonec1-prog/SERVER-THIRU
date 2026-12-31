@@ -291,8 +291,10 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
         user = request.user
 
         from_date_str = data.get('from_date')
-        to_date_str = data.get('to_date')
+        to_date_str = data.get('to_date') or (from_date_str if data.get('leave_type') == 'PERMISSION' else None)
         leave_type = data.get('leave_type')
+        from_time_str = data.get('from_time')
+        to_time_str = data.get('to_time')
         reason = data.get('reason', '').strip()
         substitutions_input = data.get('substitutions', [])
 
@@ -301,6 +303,27 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
 
         if not leave_type or not reason:
             return Response({"code": 400, "message": "Leave type and reason are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        t_from = None
+        t_to = None
+        if leave_type == 'PERMISSION':
+            if not from_time_str or not to_time_str:
+                return Response({"code": 400, "message": "From time and To time are required for Hourly Permission."}, status=status.HTTP_400_BAD_REQUEST)
+            for fmt in ('%H:%M', '%H:%M:%S'):
+                try:
+                    if t_from is None:
+                        t_from = datetime.strptime(str(from_time_str).strip(), fmt).time()
+                except ValueError:
+                    pass
+                try:
+                    if t_to is None:
+                        t_to = datetime.strptime(str(to_time_str).strip(), fmt).time()
+                except ValueError:
+                    pass
+            if t_from is None or t_to is None:
+                return Response({"code": 400, "message": "Invalid time format. Use HH:MM."}, status=status.HTTP_400_BAD_REQUEST)
+            if t_to <= t_from:
+                return Response({"code": 400, "message": "To time must be after From time."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             d_from = datetime.strptime(from_date_str, '%Y-%m-%d').date()
@@ -437,6 +460,8 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
                         tt_qs = tt_qs.filter(period__period_no__lte=4)
                     elif leave_type == 'HALF_DAY_AN':
                         tt_qs = tt_qs.filter(period__period_no__gt=4)
+                    elif leave_type == 'PERMISSION' and t_from and t_to:
+                        tt_qs = tt_qs.filter(period__start_time__lt=t_to, period__end_time__gt=t_from)
                     affected_count += tt_qs.count()
             curr_d += timedelta(days=1)
 
@@ -476,6 +501,8 @@ class FacultyLeaveViewSet(AdminWriteMixin, viewsets.ModelViewSet):
             leave_type=leave_type,
             from_date=d_from,
             to_date=d_to,
+            from_time=t_from,
+            to_time=t_to,
             total_days=total_days,
             reason=reason,
             status=initial_status,
@@ -1082,6 +1109,8 @@ class LeaveHelperViewSet(viewsets.ViewSet):
         from_date_str = request.query_params.get('from_date')
         to_date_str = request.query_params.get('to_date')
         leave_type = request.query_params.get('leave_type', 'FULL_DAY')
+        from_time_str = request.query_params.get('from_time')
+        to_time_str = request.query_params.get('to_time')
 
         if not from_date_str or not to_date_str:
             return Response({"code": 400, "message": "from_date and to_date query parameters are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -1091,6 +1120,21 @@ class LeaveHelperViewSet(viewsets.ViewSet):
             d_to = datetime.strptime(to_date_str, '%Y-%m-%d').date()
         except ValueError:
             return Response({"code": 400, "message": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+
+        t_from = None
+        t_to = None
+        if leave_type == 'PERMISSION' and from_time_str and to_time_str:
+            for fmt in ('%H:%M', '%H:%M:%S'):
+                try:
+                    if t_from is None:
+                        t_from = datetime.strptime(str(from_time_str).strip(), fmt).time()
+                except ValueError:
+                    pass
+                try:
+                    if t_to is None:
+                        t_to = datetime.strptime(str(to_time_str).strip(), fmt).time()
+                except ValueError:
+                    pass
 
         slots_data = []
         curr_date = d_from
@@ -1124,6 +1168,10 @@ class LeaveHelperViewSet(viewsets.ViewSet):
                 # If Half Day AN, only include afternoon periods (5+)
                 if leave_type == 'HALF_DAY_AN' and tt.period.period_no <= 4:
                     continue
+                # If Hourly Permission, only include periods overlapping [from_time, to_time)
+                if leave_type == 'PERMISSION' and t_from and t_to:
+                    if not (tt.period.start_time < t_to and tt.period.end_time > t_from):
+                        continue
 
                 p_time = f"{tt.period.start_time.strftime('%I:%M %p')} - {tt.period.end_time.strftime('%I:%M %p')}"
                 slots_data.append({

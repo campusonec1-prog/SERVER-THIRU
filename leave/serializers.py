@@ -119,6 +119,7 @@ class FacultyLeaveSerializer(TrackingModelSerializerMixin, serializers.ModelSeri
         fields = [
             'id', 'applicant_id', 'applicant_name', 'department', 'department_name',
             'academic_year', 'academic_year_title', 'leave_type', 'from_date', 'to_date',
+            'from_time', 'to_time',
             'total_days', 'reason', 'status', 'approved_by', 'approved_by_name', 'hod_name',
             'rejection_reason', 'substitutions', 'created_at', 'updated_at',
             *TrackingModelSerializerMixin.TRACKING_FIELDS,
